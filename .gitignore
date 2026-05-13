@@ -1,0 +1,38 @@
+# ── Swift Package Manager ────────────────────────────────────────────────────
+.build/
+.swiftpm/
+Package.resolved
+
+# ── Build output ─────────────────────────────────────────────────────────────
+dist/
+
+# ── Xcode ────────────────────────────────────────────────────────────────────
+*.xcodeproj/
+*.xcworkspace/
+xcuserdata/
+DerivedData/
+*.moved-aside
+*.xccheckout
+*.xcscmblueprint
+
+# ── macOS ────────────────────────────────────────────────────────────────────
+.DS_Store
+.AppleDouble
+.LSOverride
+.Spotlight-V100
+.Trashes
+.fseventsd
+
+# ── Claude Code ──────────────────────────────────────────────────────────────
+.claude/
+
+# ── Editors ──────────────────────────────────────────────────────────────────
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# ── Environment ──────────────────────────────────────────────────────────────
+.env
+.env.*
