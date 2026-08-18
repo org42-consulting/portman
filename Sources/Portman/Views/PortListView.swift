@@ -8,6 +8,7 @@ struct PortListView: View {
     @State private var sortMode: SortMode = .port
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
     @State private var launchAtLoginError: String? = nil
+    @State private var showHelp = false
     @Environment(\.colorScheme) private var scheme
 
     enum SortMode: String, CaseIterable {
@@ -134,6 +135,18 @@ struct PortListView: View {
             .frame(width: 24)
             .help("Settings")
 
+            // Help
+            Button {
+                showHelp = true
+            } label: {
+                Image(systemName: "questionmark.circle")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .keyboardShortcut("?", modifiers: .command)
+            .help("What the labels and states mean")
+
             // Quit
             Button {
                 NSApplication.shared.terminate(nil)
@@ -147,6 +160,16 @@ struct PortListView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
+        // Attached to the header rather than the root view: two `.sheet`
+        // modifiers on the same view conflict, and the root already carries the
+        // Process Details sheet.
+        .sheet(isPresented: $showHelp) {
+            HelpView()
+        }
+        // Same courtesy as the detail sheet — don't rescan behind an open sheet.
+        .onChange(of: showHelp) { _, shown in
+            if shown { scanner.pushPause() } else { scanner.popPause() }
+        }
         .alert("Launch at Login", isPresented: Binding(
             get: { launchAtLoginError != nil },
             set: { if !$0 { launchAtLoginError = nil } }

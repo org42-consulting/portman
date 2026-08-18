@@ -60,6 +60,26 @@ Portman lives in your menu bar and gives you a live view of every network port c
 - **Launch at Login** toggle in the settings menu (⚙) in the panel header
 - Press **Escape** to close the panel
 
+### Built-in Help
+- The **?** button in the panel header — or **⌘?** — opens a Help sheet inside the panel, written for someone who has never thought about ports
+- Explains every part of a row against an annotated example, then all eleven TCP connection states in plain English, TCP versus UDP, searching and sorting, Kill versus Kill (force), each field in Process Details, and the refresh cadence
+- Answers the questions the app actually raises: why ports owned by root are invisible, why a kill was refused, whether killing is safe, and why ports come and go
+- Hovering any state badge in the list shows the same explanation as a tooltip, so `CLOSE_WAIT` explains itself in place
+- Badge colours and Help text come from one shared glossary (`ConnectionState`), so an explanation can never drift from the badge it describes
+
+### State Colours
+
+Badge colour is triage, and Help prints the key for it:
+
+| | |
+|---|---|
+| 🟢 **Green** | Serving — `LISTEN` |
+| 🔵 **Cyan** | Carrying traffic — `ESTABLISHED` |
+| 🟠 **Orange** | Worth a look — `CLOSE_WAIT`, where the peer hung up and the app never closed its end. A pile of these means leaked connections |
+| ⚪ **Grey** | Handshake and teardown, which clear themselves — `SYN_SENT`, `TIME_WAIT`, `FIN_WAIT_1`, and the rest |
+
+Amber across the whole teardown group was rejected deliberately: badge text is white, which fails contrast on yellow, and tinting the very common `TIME_WAIT` would cry wolf. An unrecognised state stays outside the palette entirely, so "cannot explain this" never looks like "recognised and unremarkable".
+
 ### Design
 - Follows the **liquid glass** design language — translucent frosted panels backed by `NSVisualEffectView`, gradient tints, and edge highlights
 - Full **Light Mode and Dark Mode** support, including mode-aware logo rendering
@@ -132,7 +152,8 @@ portman/
 │   │   ├── logo-lightmode.png
 │   │   └── logo-darkmode.png
 │   ├── Models/
-│   │   └── PortInfo.swift       # Port data model
+│   │   ├── PortInfo.swift       # Port data model
+│   │   └── ConnectionState.swift # TCP state glossary: meaning + badge colour
 │   ├── Services/
 │   │   ├── NetworkScanner.swift  # lsof runner and parser, auto-refresh
 │   │   └── ProcessManager.swift  # kill, ps stats, Finder reveal
@@ -140,12 +161,14 @@ portman/
 │       ├── GlassComponents.swift  # VisualEffectView, GlassCard, PillBadge, PulseDot
 │       ├── PortListView.swift     # Main panel: header, search, list, footer
 │       ├── PortRowView.swift      # Row with hover actions and context menu
-│       └── ProcessDetailView.swift # Detail sheet: stats, path, ports, args
+│       ├── ProcessDetailView.swift # Detail sheet: stats, path, ports, args
+│       └── HelpView.swift          # Help sheet: row anatomy, states, FAQ
 └── Tests/PortmanTests/
     ├── LsofParsingTests.swift       # Parser unit tests over captured fixtures
     ├── LsofIntegrationTests.swift   # Parser against the live lsof binary
     ├── LocalPortParsingTests.swift  # Local-port extraction for the detail sheet
     ├── AppIconCacheTests.swift      # Icon resolution and cache-keying
+    ├── ConnectionStateTests.swift   # State glossary: colours, coverage, lookup
     └── SubprocessLocaleTests.swift  # Locale-independent parsing of tool output
 ```
 
@@ -165,6 +188,9 @@ Process details (CPU, memory, executable path, full argument list) are fetched o
 
 ### v1.1
 
+- **Built-in Help.** A **?** button in the header (or **⌘?**) opens a Help sheet covering row anatomy, all eleven TCP states, kill semantics, the Process Details fields, refresh behaviour, and the five questions the app most often prompts.
+- **State badges explain themselves on hover**, from the same glossary Help reads.
+- **State badges are colour-coded for triage** — green serving, cyan in use, orange for `CLOSE_WAIT`, grey for states that clear themselves — with the key printed in Help.
 - **Connection state badges now appear.** `LISTEN` / `ESTABLISHED` were parsed but silently dropped, so the badge never rendered.
 - **CPU and memory now show real values.** Both previously read `0.0` in the detail sheet; CPU was additionally lost on any locale that formats decimals with a comma.
 - **"All Ports" is correct.** It listed the *remote* peer's port for established connections, and repeated a port once per file descriptor. Now local ports only, deduplicated and sorted.
@@ -175,7 +201,7 @@ Process details (CPU, memory, executable path, full argument list) are fetched o
 - **Refresh pauses** while a dialog or the detail sheet is open, and runs every 5 s with the panel open, 30 s when closed.
 - **The packaged app loads its logo images** — the resource bundle was missing from the `.app`.
 - Launch arguments are read as real `argv`, so arguments containing spaces stay intact.
-- Redesigned app icon, and a new test suite of 27 tests (`swift test`).
+- Redesigned app icon, and a new test suite of 45 tests (`swift test`).
 
 Full history: [Releases](../../releases)
 

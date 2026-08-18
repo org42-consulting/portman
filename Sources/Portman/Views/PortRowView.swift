@@ -23,13 +23,9 @@ struct PortRowView: View {
     }
 
     private var protoColor: Color { port.protocol_ == "TCP" ? .blue : .orange }
-    private var stateColor: Color {
-        switch port.state?.uppercased() {
-        case "LISTEN": return .green
-        case "ESTABLISHED": return .cyan
-        default: return .secondary
-        }
-    }
+    /// Colour and tooltip both come from `ConnectionState`, the same glossary
+    /// the Help sheet reads, so a badge and its explanation can't disagree.
+    private var stateColor: Color { ConnectionState.color(for: port.state) }
 
     var body: some View {
         HStack(spacing: 10) {
@@ -57,9 +53,10 @@ struct PortRowView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            // State
+            // State — hovering explains it without opening Help.
             if let state = port.state {
                 PillBadge(text: state, color: stateColor)
+                    .help(ConnectionState.description(for: state) ?? state)
             }
 
             // Actions (visible on hover)
