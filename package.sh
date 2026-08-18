@@ -3,7 +3,7 @@ set -e
 
 APP_NAME="Portman"
 BUNDLE_ID="net.org42.portman"
-VERSION="1.0.0"
+VERSION="1.1"
 BUILD_DIR=".build/release"
 APP_BUNDLE="dist/${APP_NAME}.app"
 CONTENTS="${APP_BUNDLE}/Contents"
@@ -19,6 +19,15 @@ mkdir -p "${MACOS_DIR}" "${RESOURCES_DIR}"
 
 echo "→ Copying binary…"
 cp "${BUILD_DIR}/${APP_NAME}" "${MACOS_DIR}/${APP_NAME}"
+
+echo "→ Copying SwiftPM resource bundle…"
+# Bundle.module resolves to this bundle inside Contents/Resources at runtime;
+# without it the logo images fail to load in the packaged app.
+if [ -d "${BUILD_DIR}/${APP_NAME}_${APP_NAME}.bundle" ]; then
+  cp -R "${BUILD_DIR}/${APP_NAME}_${APP_NAME}.bundle" "${RESOURCES_DIR}/"
+else
+  echo "  WARNING: resource bundle not found at ${BUILD_DIR}/${APP_NAME}_${APP_NAME}.bundle" >&2
+fi
 
 echo "→ Writing Info.plist…"
 cat > "${CONTENTS}/Info.plist" << PLIST
@@ -54,12 +63,12 @@ cat > "${CONTENTS}/Info.plist" << PLIST
     <key>NSSupportsAutomaticGraphicsSwitching</key>
     <true/>
     <key>NSHumanReadableCopyright</key>
-    <string>Copyright © 2025 Portman</string>
+    <string>Copyright © 2026 ORG42</string>
 </dict>
 </plist>
 PLIST
 
-echo "→ Generating app icon…"
+echo "→ Generating app icon (liquid glass design)…"
 swift - << 'SWIFT'
 import Cocoa
 
@@ -70,6 +79,7 @@ try? FileManager.default.createDirectory(atPath: iconset, withIntermediateDirect
 for size in sizes {
     for scale in [1, 2] {
         let px = size * scale
+        let w = CGFloat(px)
 
         // Use NSBitmapImageRep as the drawing canvas (avoids snapshot-rep cast issue)
         let rep = NSBitmapImageRep(
@@ -81,25 +91,53 @@ for size in sizes {
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
 
-        let rect = NSRect(x: 0, y: 0, width: px, height: px)
-        let radius = CGFloat(px) * 0.22
-        let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
+        // Squircle background: pastel cyan → indigo (matches the app's glass panels)
+        let rect = NSRect(x: 0, y: 0, width: w, height: w)
+        let path = NSBezierPath(roundedRect: rect, xRadius: w * 0.22, yRadius: w * 0.22)
+        NSGradient(colors: [
+            NSColor(red: 0.62, green: 0.86, blue: 1.0, alpha: 1),
+            NSColor(red: 0.46, green: 0.48, blue: 0.98, alpha: 1)
+        ], atLocations: [0, 1], colorSpace: .sRGB)!.draw(in: path, angle: -60)
 
-        let grad = NSGradient(colors: [
-            NSColor(red: 0.08, green: 0.28, blue: 0.95, alpha: 1),
-            NSColor(red: 0.30, green: 0.08, blue: 0.90, alpha: 1)
-        ], atLocations: [0, 1], colorSpace: .sRGB)!
-        grad.draw(in: path, angle: -45)
+        NSGraphicsContext.saveGraphicsState()
+        path.addClip()
 
-        let symPt = CGFloat(px) * 0.52
-        let symConfig = NSImage.SymbolConfiguration(pointSize: symPt, weight: .medium)
+        // Frosted glass puck behind the globe
+        let puckR = w * 0.36
+        let puck = NSBezierPath(ovalIn: NSRect(x: w / 2 - puckR, y: w / 2 - puckR,
+                                               width: puckR * 2, height: puckR * 2))
+        NSGraphicsContext.current?.cgContext.setShadow(
+            offset: CGSize(width: 0, height: -w * 0.015),
+            blur: w * 0.06, color: NSColor.black.withAlphaComponent(0.25).cgColor)
+        NSColor.white.withAlphaComponent(0.30).setFill()
+        puck.fill()
+        NSGraphicsContext.current?.cgContext.setShadow(offset: .zero, blur: 0, color: nil)
+
+        // Puck edge highlight (like the app's strokeBorder gradients)
+        puck.lineWidth = max(w * 0.008, 0.5)
+        NSColor.white.withAlphaComponent(0.75).setStroke()
+        puck.stroke()
+
+        NSGraphicsContext.restoreGraphicsState()
+
+        // Dark indigo globe symbol
+        let base = NSImage.SymbolConfiguration(pointSize: w * 0.44, weight: .medium)
+        let palette = NSImage.SymbolConfiguration(
+            paletteColors: [NSColor(red: 0.10, green: 0.15, blue: 0.55, alpha: 1)])
         if let sym = NSImage(systemSymbolName: "network", accessibilityDescription: nil)?
-            .withSymbolConfiguration(symConfig) {
+            .withSymbolConfiguration(base.applying(palette)) {
             let s = sym.size
-            let origin = NSPoint(x: (CGFloat(px) - s.width) / 2,
-                                 y: (CGFloat(px) - s.height) / 2)
-            sym.draw(at: origin, from: .zero, operation: .sourceOver, fraction: 0.95)
+            let origin = NSPoint(x: (w - s.width) / 2, y: (w - s.height) / 2)
+            sym.draw(at: origin, from: .zero, operation: .sourceOver, fraction: 0.92)
         }
+
+        // Outer edge highlight
+        let edge = NSBezierPath(
+            roundedRect: rect.insetBy(dx: w * 0.006, dy: w * 0.006),
+            xRadius: w * 0.214, yRadius: w * 0.214)
+        edge.lineWidth = max(w * 0.008, 0.5)
+        NSColor.white.withAlphaComponent(0.55).setStroke()
+        edge.stroke()
 
         NSGraphicsContext.restoreGraphicsState()
 
@@ -119,13 +157,16 @@ rm -rf "dist/${APP_NAME}.app/Contents/Resources/AppIcon.iconset"
 /usr/libexec/PlistBuddy -c "Add :CFBundleIconFile string AppIcon" "${CONTENTS}/Info.plist"
 
 echo "→ Code signing (ad-hoc)…"
-codesign --force --deep --sign - "${APP_BUNDLE}"
+# --deep is deprecated; sign nested code first (inside-out), then the bundle.
+# Currently there are no nested frameworks — the resource bundle contains no
+# code — so signing the bundle itself is sufficient.
+codesign --force --sign - "${APP_BUNDLE}"
 
 echo "→ Removing quarantine…"
 xattr -r -d com.apple.quarantine "${APP_BUNDLE}" 2>/dev/null || true
 
 echo "→ Verifying…"
-codesign --verify --deep --strict "${APP_BUNDLE}" && echo "  signature OK"
+codesign --verify --strict "${APP_BUNDLE}" && echo "  signature OK"
 
 echo ""
 echo "✓ Built: ${APP_BUNDLE}"

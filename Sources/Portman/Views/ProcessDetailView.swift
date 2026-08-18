@@ -2,39 +2,99 @@ import SwiftUI
 
 struct ProcessDetailView: View {
     let port: PortInfo
+    @EnvironmentObject private var scanner: NetworkScanner
     @State private var detail: ProcessDetail? = nil
     @State private var killConfirm = false
+    @State private var killError: KillError? = nil
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
+
+    private func performKill(force: Bool) {
+        switch ProcessManager.kill(port.pid, force: force) {
+        case .success, .failure(.noSuchProcess):
+            // Double-tap rescan: a SIGTERM'd process rarely exits before the
+            // first scan, so without this the row lingers until the next tick.
+            scanner.refreshAfterKill()
+            dismiss()
+        case .failure(let err):
+            killError = err
+        }
+    }
 
     var body: some View {
         ZStack {
             GlassBackground().ignoresSafeArea()
 
-            ScrollView {
-                VStack(spacing: 16) {
-                    headerSection
-                    if let d = detail {
-                        statsSection(d)
-                        pathSection(d)
-                        portsSection(d)
-                        argsSection(d)
-                    } else {
-                        ProgressView().padding()
+            VStack(spacing: 0) {
+                topBar
+                Divider().opacity(0.4)
+
+                ScrollView {
+                    VStack(spacing: 16) {
+                        headerSection
+                        if let d = detail {
+                            statsSection(d)
+                            pathSection(d)
+                            portsSection(d)
+                            argsSection(d)
+                        } else {
+                            ProgressView().padding()
+                        }
                     }
+                    .padding(20)
                 }
-                .padding(20)
             }
         }
         .frame(width: 420, height: 500)
         .task { await loadDetail() }
     }
 
+    // MARK: Top bar
+
+    private var topBar: some View {
+        HStack(spacing: 8) {
+            Button {
+                dismiss()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 12, weight: .semibold))
+                    Text("Back")
+                        .font(.system(size: 12, weight: .medium))
+                }
+                .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .keyboardShortcut(.cancelAction) // Escape also dismisses
+            .help("Back to port list")
+
+            Spacer()
+
+            Text("Process Details")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.secondary)
+
+            Spacer()
+
+            Button {
+                dismiss()
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 14))
+                    .foregroundStyle(.tertiary)
+            }
+            .buttonStyle(.plain)
+            .help("Close")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+    }
+
     // MARK: Header
 
     private var headerSection: some View {
         HStack(spacing: 14) {
-            AppIconView(processName: port.processName)
+            AppIconView(processName: port.processName, pid: port.pid)
                 .frame(width: 48, height: 48)
 
             VStack(alignment: .leading, spacing: 3) {
@@ -51,17 +111,33 @@ struct ProcessDetailView: View {
                 killConfirm = true
             } label: {
                 Label("Kill", systemImage: "xmark.circle.fill")
-                    .foregroundStyle(.red)
+                    .font(.system(size: 12, weight: .semibold))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.borderedProminent)
+            .tint(.red)
+            .controlSize(.regular)
+            .help("Kill this process")
         }
         .padding(16)
         .glassCard(cornerRadius: 14)
         .confirmationDialog(Text(verbatim: "Kill \(port.processName) (PID \(port.pid))?"),
                             isPresented: $killConfirm, titleVisibility: .visible) {
-            Button("SIGTERM", role: .destructive) { _ = ProcessManager.kill(port.pid) }
-            Button("SIGKILL (force)", role: .destructive) { _ = ProcessManager.kill(port.pid, force: true) }
+            Button("Kill", role: .destructive) { performKill(force: false) }
+            Button("Kill (force)", role: .destructive) { performKill(force: true) }
             Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Kill asks the process to quit gracefully (SIGTERM). Kill (force) terminates it immediately (SIGKILL) — unsaved data may be lost.")
+        }
+        .alert(
+            "Could not kill \(port.processName)",
+            isPresented: Binding(
+                get: { killError != nil },
+                set: { if !$0 { killError = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(killError?.errorDescription ?? "Unknown error")
         }
     }
 
@@ -69,7 +145,8 @@ struct ProcessDetailView: View {
 
     private func statsSection(_ d: ProcessDetail) -> some View {
         HStack(spacing: 12) {
-            StatTile(label: "CPU", value: String(format: "%.1f%%", d.cpuPercent), icon: "cpu", color: .orange)
+            // `ps %cpu` is a lifetime average, not an instantaneous sample.
+            StatTile(label: "CPU avg", value: String(format: "%.1f%%", d.cpuPercent), icon: "cpu", color: .orange)
             StatTile(label: "Memory", value: String(format: "%.1f MB", d.memoryMB), icon: "memorychip", color: .blue)
             StatTile(label: "User", value: d.user.isEmpty ? "—" : d.user, icon: "person", color: .green)
         }
@@ -135,9 +212,7 @@ struct ProcessDetailView: View {
     }
 
     private func loadDetail() async {
-        detail = await Task.detached(priority: .userInitiated) {
-            ProcessManager.detail(for: port)
-        }.value
+        detail = await ProcessManager.detail(for: port)
     }
 }
 

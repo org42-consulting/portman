@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import Combine
 
 @main
 struct PortmanApp: App {
@@ -10,6 +11,17 @@ struct PortmanApp: App {
     }
 }
 
+// MARK: - Floating panel
+
+/// Borderless windows can't become key by default, which makes the search
+/// field unreliable to type into. This subclass fixes that and adds
+/// Escape-to-close.
+final class FloatingPanel: NSPanel {
+    var onCancel: (() -> Void)?
+    override var canBecomeKey: Bool { true }
+    override func cancelOperation(_ sender: Any?) { onCancel?() }
+}
+
 // MARK: - AppDelegate
 
 @MainActor
@@ -18,12 +30,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var panel: NSPanel!
     private var scanner = NetworkScanner()
     private var eventMonitor: Any?
+    private var cancellables = Set<AnyCancellable>()
+
+    private static let activeRefreshInterval: TimeInterval = 5   // panel open
+    private static let idleRefreshInterval: TimeInterval = 30    // panel closed
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         setupStatusItem()
         setupPanel()
-        scanner.startAutoRefresh(interval: 5)
+        // Slow cadence while the panel is closed — just keeps the
+        // menu bar count fresh without burning CPU on lsof scans.
+        scanner.startAutoRefresh(interval: Self.idleRefreshInterval)
     }
 
     // MARK: Status item
@@ -35,22 +53,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         button.imagePosition = .imageLeading
         button.target = self
         button.action = #selector(togglePanel)
-        updateButtonTitle()
 
-        // Observe port count changes to keep button label current
-        NotificationCenter.default.addObserver(
-            self, selector: #selector(portsDidChange),
-            name: .portmanPortsDidChange, object: nil
-        )
-    }
-
-    @objc private func portsDidChange() {
-        updateButtonTitle()
-    }
-
-    private func updateButtonTitle() {
-        let count = scanner.ports.count
-        statusItem.button?.title = count > 0 ? " \(count)" : ""
+        // Keep the button label in sync with the port count.
+        scanner.$ports
+            .map(\.count)
+            .removeDuplicates()
+            .sink { [weak self] count in
+                self?.statusItem.button?.title = count > 0 ? " \(count)" : ""
+            }
+            .store(in: &cancellables)
     }
 
     // MARK: Panel
@@ -62,12 +73,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         hosting.frame = NSRect(x: 0, y: 0, width: 420, height: 520)
 
-        panel = NSPanel(
+        let floating = FloatingPanel(
             contentRect: NSRect(x: 0, y: 0, width: 420, height: 520),
             styleMask: [.nonactivatingPanel, .fullSizeContentView, .borderless],
             backing: .buffered,
             defer: false
         )
+        floating.onCancel = { [weak self] in self?.closePanel() }
+        panel = floating
         panel.contentView = hosting
         panel.isFloatingPanel = true
         panel.level = .popUpMenu
@@ -101,14 +114,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             y: buttonRect.minY - panelH - 4
         )
 
-        // Keep panel on screen
+        // Keep panel on screen — both axes: a 520 pt panel hanging below the
+        // menu bar runs off the bottom of a short display.
         if let screen = buttonWindow.screen ?? NSScreen.main {
-            origin.x = max(screen.visibleFrame.minX,
-                           min(origin.x, screen.visibleFrame.maxX - panelW))
+            let visible = screen.visibleFrame
+            origin.x = max(visible.minX, min(origin.x, visible.maxX - panelW))
+            origin.y = max(visible.minY, min(origin.y, visible.maxY - panelH))
         }
 
         panel.setFrameOrigin(origin)
-        panel.orderFront(nil)
+        // Key window so the search field accepts typing and Escape closes.
+        panel.makeKeyAndOrderFront(nil)
+        scanner.startAutoRefresh(interval: Self.activeRefreshInterval)
 
         // Close on click outside
         eventMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
@@ -118,6 +135,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func closePanel() {
         panel.orderOut(nil)
+        // Cadence change only — no need to scan on the way out.
+        scanner.startAutoRefresh(interval: Self.idleRefreshInterval, refreshNow: false)
         if let monitor = eventMonitor {
             NSEvent.removeMonitor(monitor)
             eventMonitor = nil
@@ -125,8 +144,3 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
-// MARK: - Notification name
-
-extension Notification.Name {
-    static let portmanPortsDidChange = Notification.Name("portmanPortsDidChange")
-}

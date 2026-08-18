@@ -22,21 +22,58 @@ final class NetworkScanner: ObservableObject {
     private var refreshTask: Task<Void, Never>?
     private var autoRefreshTimer: Timer?
 
+    /// When > 0, auto-refresh ticks are skipped (manual refresh still works).
+    /// Incremented while the user is mid-interaction (detail sheet, kill dialog).
+    private var pauseCount = 0
+
+    func pushPause() { pauseCount += 1 }
+    func popPause() {
+        pauseCount = max(0, pauseCount - 1)
+        if pauseCount == 0 { refresh() } // catch up once interaction ends
+    }
+
     func refresh() {
-        refreshTask?.cancel()
-        refreshTask = Task {
-            await scan()
+        // Cancelling the wrapper Task would not stop the `lsof` it spawned
+        // (`Task.detached` is unstructured), so overlapping refreshes only
+        // multiply subprocesses — and a kill used to trigger three in 700 ms.
+        // Coalesce instead: the in-flight scan is about to publish anyway.
+        guard refreshTask == nil else { return }
+        refreshTask = Task { [weak self] in
+            await self?.scan()
+            self?.refreshTask = nil
         }
     }
 
-    func startAutoRefresh(interval: TimeInterval = 5) {
+    /// Refresh now and once more shortly after — a killed process rarely
+    /// exits before the first rescan, so the second pass clears its rows.
+    func refreshAfterKill() {
+        refresh()
+        Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(700))
+            self?.refresh()
+        }
+    }
+
+    private func autoRefreshTick() {
+        guard pauseCount == 0 else { return }
+        refresh()
+    }
+
+    /// - Parameter refreshNow: scan immediately as well as on the interval.
+    ///   Pass `false` when only changing cadence (e.g. the panel closing), so
+    ///   the cadence change alone doesn't cost an `lsof` run.
+    func startAutoRefresh(interval: TimeInterval = 5, refreshNow: Bool = true) {
         stopAutoRefresh()
-        autoRefreshTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.refresh()
+                self?.autoRefreshTick()
             }
         }
-        refresh()
+        timer.tolerance = 1.0
+        // .common so the timer isn't starved while menus/scrolling track events.
+        RunLoop.main.add(timer, forMode: .common)
+        autoRefreshTimer = timer
+        if refreshNow { refresh() }
     }
 
     func stopAutoRefresh() {
@@ -49,39 +86,74 @@ final class NetworkScanner: ObservableObject {
         let result = await Task.detached(priority: .userInitiated) {
             Self.runLsof()
         }.value
-        ports = result
-        lastUpdated = Date()
         isLoading = false
-        NotificationCenter.default.post(name: .portmanPortsDidChange, object: nil)
+        // Avoid re-publishing (and re-rendering) identical data.
+        if result != ports {
+            ports = result
+        }
+        lastUpdated = Date()
     }
 
     nonisolated private static func runLsof() -> [PortInfo] {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
         process.arguments = ["-i", "-n", "-P", "-F", "pPcLnT"]
+        // Precautionary: this output is all integers and identifiers today, but
+        // parsed tool output should never depend on the user's locale.
+        process.environment = ProcessManager.cLocaleEnvironment
 
         let pipe = Pipe()
         process.standardOutput = pipe
-        process.standardError = Pipe()
+        // nullDevice, not a Pipe: an unread stderr pipe fills its ~64 KB buffer
+        // and blocks the child forever (lsof warns about unstattable sockets).
+        process.standardError = FileHandle.nullDevice
 
         do { try process.run() } catch { return [] }
-        process.waitUntilExit()
 
+        // Watchdog: lsof can hang indefinitely (e.g. stuck NFS mounts).
+        // Kill it after 10 s so a scan can never wedge the app.
+        let watchdog = DispatchWorkItem { [weak process] in
+            if let p = process, p.isRunning { p.terminate() }
+        }
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 10, execute: watchdog)
+
+        // Read BEFORE waiting: if output exceeds the pipe buffer (~64 KB),
+        // waiting first deadlocks (lsof blocks on write, we block on wait).
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        watchdog.cancel()
+
         guard let output = String(data: data, encoding: .utf8) else { return [] }
 
         return parseLsofOutput(output)
     }
 
-    nonisolated private static func parseLsofOutput(_ raw: String) -> [PortInfo] {
+    /// Internal rather than private so `PortmanTests` can exercise it directly.
+    nonisolated static func parseLsofOutput(_ raw: String) -> [PortInfo] {
         // lsof -F pPcLnT output (newline-separated fields):
         // p=pid, P=protocol, c=command, L=login, f=fd(auto), n=address, T=tcp-state
+        //
+        // Fields arrive per descriptor in this order:
+        //     f10 / PTCP / n*:62905 / TST=LISTEN / TQR=0 / TQS=0
+        // The state therefore arrives *after* the address, so a row cannot be
+        // emitted when 'n' is seen — the address is held in `pendingName` and
+        // flushed once the descriptor ends (next 'f', next 'p', or end of input).
         var results: [PortInfo] = []
         var pid = 0
         var command = ""
         var user = ""
-        var proto = ""    // per-fd: reset on each 'f' line
-        var state: String? = nil  // TST= value
+        var proto = ""              // per-fd: reset on each 'f' line
+        var state: String? = nil    // per-fd: TST= value
+        var pendingName: String? = nil
+
+        func flushDescriptor() {
+            guard let name = pendingName else { return }
+            pendingName = nil
+            if let info = parseNetworkName(name, proto: proto, state: state,
+                                           pid: pid, command: command, user: user) {
+                results.append(info)
+            }
+        }
 
         for line in raw.components(separatedBy: "\n") {
             guard !line.isEmpty else { continue }
@@ -89,26 +161,46 @@ final class NetworkScanner: ObservableObject {
             let value = String(line.dropFirst())
 
             switch key {
-            case "p": pid = Int(value) ?? 0
+            case "p":
+                // Flush first: the pending row belongs to the *previous* process.
+                flushDescriptor()
+                pid = Int(value) ?? 0
+                proto = ""; state = nil
             case "c": command = value
             case "L": user = value
-            case "f": proto = ""; state = nil   // new file descriptor – reset per-fd state
+            case "f":
+                flushDescriptor()
+                proto = ""; state = nil   // new file descriptor – reset per-fd state
             case "P": proto = value.uppercased()
             case "T":
-                // TST=LISTEN, TST=ESTABLISHED, etc.
+                // TST=LISTEN, TST=ESTABLISHED, etc. TQR=/TQS= also start with
+                // 'T' and must not be read as state.
                 if value.hasPrefix("ST=") { state = String(value.dropFirst(3)) }
             case "n":
-                if let info = parseNetworkName(value, proto: proto, state: state,
-                                               pid: pid, command: command, user: user) {
-                    results.append(info)
-                }
+                flushDescriptor()   // defensive: a second 'n' within one fd
+                pendingName = value
             default: break
             }
         }
-        // Deduplicate by pid+port keeping first occurrence
-        var seen = Set<String>()
-        return results.filter { seen.insert("\($0.pid)-\($0.port)-\($0.protocol_)").inserted }
-            .sorted { $0.port < $1.port }
+        flushDescriptor()   // last descriptor has no following 'f'/'p' line
+        // Collapse descriptors sharing pid+port+protocol. A listening socket and
+        // the connections accepted on it are indistinguishable here, so prefer
+        // the LISTEN row rather than whichever fd lsof walked first.
+        var chosen: [String: PortInfo] = [:]
+        for info in results {
+            let key = "\(info.pid)-\(info.port)-\(info.protocol_)"
+            guard let existing = chosen[key] else {
+                chosen[key] = info
+                continue
+            }
+            if existing.state?.uppercased() != "LISTEN", info.state?.uppercased() == "LISTEN" {
+                chosen[key] = info
+            }
+        }
+        // Sort by port, then by id: ties must not reshuffle between refreshes
+        // (`sorted(by:)` gives no stability guarantee, and dictionary iteration
+        // order is not defined).
+        return chosen.values.sorted { ($0.port, $0.id) < ($1.port, $1.id) }
     }
 
     nonisolated private static func parseNetworkName(

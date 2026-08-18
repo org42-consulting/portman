@@ -1,11 +1,13 @@
 import SwiftUI
 import AppKit
+import ServiceManagement
 
 struct PortListView: View {
     @EnvironmentObject private var scanner: NetworkScanner
     @State private var selectedPort: PortInfo? = nil
-    @State private var showDetail = false
     @State private var sortMode: SortMode = .port
+    @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
+    @State private var launchAtLoginError: String? = nil
     @Environment(\.colorScheme) private var scheme
 
     enum SortMode: String, CaseIterable {
@@ -22,11 +24,14 @@ struct PortListView: View {
         }
     }
 
+    /// Ties are broken by `id` so the list can't reshuffle between refreshes —
+    /// `sorted(by:)` makes no stability guarantee, and sorting by process name
+    /// or protocol leaves many rows tied.
     private var sorted: [PortInfo] {
         switch sortMode {
-        case .port:    return scanner.filteredPorts.sorted { $0.port < $1.port }
-        case .process: return scanner.filteredPorts.sorted { $0.processName < $1.processName }
-        case .proto:   return scanner.filteredPorts.sorted { $0.protocol_ < $1.protocol_ }
+        case .port:    return scanner.filteredPorts.sorted { ($0.port, $0.id) < ($1.port, $1.id) }
+        case .process: return scanner.filteredPorts.sorted { ($0.processName, $0.id) < ($1.processName, $1.id) }
+        case .proto:   return scanner.filteredPorts.sorted { ($0.protocol_, $0.id) < ($1.protocol_, $1.id) }
         }
     }
 
@@ -44,7 +49,19 @@ struct PortListView: View {
         }
         .frame(width: 420, height: 520)
         .sheet(item: $selectedPort) { p in
+            // Injected explicitly rather than relying on sheet environment
+            // inheritance — @EnvironmentObject traps at runtime if it is absent.
             ProcessDetailView(port: p)
+                .environmentObject(scanner)
+        }
+        // Pause auto-refresh while the detail sheet is open so the
+        // selected port isn't yanked out from under the user.
+        .onChange(of: selectedPort) { old, new in
+            if old == nil, new != nil { scanner.pushPause() }
+            if old != nil, new == nil { scanner.popPause() }
+        }
+        .onChange(of: scanner.lastUpdated) { _, _ in
+            syncLaunchAtLoginFromSystem()
         }
     }
 
@@ -99,6 +116,24 @@ struct PortListView: View {
             .buttonStyle(.plain)
             .help("Refresh")
 
+            // Settings
+            Menu {
+                // A custom binding rather than `.onChange`: writing the reverted
+                // value back from inside an onChange handler re-enters it and
+                // fires a second, unintended register/unregister call.
+                Toggle("Launch at Login", isOn: Binding(
+                    get: { launchAtLogin },
+                    set: { setLaunchAtLogin($0) }
+                ))
+            } label: {
+                Image(systemName: "gearshape")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.secondary)
+            }
+            .menuStyle(.borderlessButton)
+            .frame(width: 24)
+            .help("Settings")
+
             // Quit
             Button {
                 NSApplication.shared.terminate(nil)
@@ -112,6 +147,37 @@ struct PortListView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
+        .alert("Launch at Login", isPresented: Binding(
+            get: { launchAtLoginError != nil },
+            set: { if !$0 { launchAtLoginError = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(launchAtLoginError ?? "")
+        }
+    }
+
+    private func setLaunchAtLogin(_ enabled: Bool) {
+        do {
+            if enabled {
+                try SMAppService.mainApp.register()
+            } else {
+                try SMAppService.mainApp.unregister()
+            }
+            launchAtLogin = enabled
+        } catch {
+            // Show what the service actually reports, and surface the error.
+            // No second register/unregister is attempted.
+            launchAtLogin = SMAppService.mainApp.status == .enabled
+            launchAtLoginError = error.localizedDescription
+        }
+    }
+
+    /// The toggle is seeded once at init, so it goes stale if the user changes
+    /// the setting in System Settings. Re-read it as scans land.
+    private func syncLaunchAtLoginFromSystem() {
+        let actual = SMAppService.mainApp.status == .enabled
+        if actual != launchAtLogin { launchAtLogin = actual }
     }
 
     // MARK: - Search
@@ -160,7 +226,7 @@ struct PortListView: View {
                         ForEach(sorted) { port in
                             PortRowView(
                                 port: port,
-                                onKill: { scanner.refresh() },
+                                onKill: { scanner.refreshAfterKill() },
                                 onShowDetail: { selectedPort = port }
                             )
                         }

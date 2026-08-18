@@ -9,6 +9,11 @@ let package = Package(
             name: "Portman",
             path: "Sources/Portman",
             resources: [.process("Images")]
+        ),
+        .testTarget(
+            name: "PortmanTests",
+            dependencies: ["Portman"],
+            path: "Tests/PortmanTests"
         )
     ]
 )
