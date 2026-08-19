@@ -10,6 +10,64 @@ CONTENTS="${APP_BUNDLE}/Contents"
 MACOS_DIR="${CONTENTS}/MacOS"
 RESOURCES_DIR="${CONTENTS}/Resources"
 
+# ── SDK selection ────────────────────────────────────────────────────────────
+# macOS 27+ SDKs declare SwiftUI's @State / @Environment / @EnvironmentObject as
+# macros expanded by a `SwiftUIMacros` compiler plugin that ships only with full
+# Xcode. Building against such an SDK with only the Command Line Tools fails:
+#   external macro implementation type 'SwiftUIMacros.StateMacro' could not be
+#   found for macro 'State()'; plugin for module 'SwiftUIMacros' not found
+# Earlier SDKs declare those as plain structs and need no plugin. So probe the
+# default SDK and, if it cannot expand @State, fall back to the newest installed
+# SDK that can.
+
+ARCH="$(uname -m)"
+
+sdk_can_expand_state() {
+  local sdk="$1"
+  local probe rc=1
+  probe="$(mktemp -d)"
+  cat > "${probe}/probe.swift" << 'PROBE'
+import SwiftUI
+struct ProbeView: View {
+    @State private var value = 0
+    var body: some View { Text(verbatim: "\(value)") }
+}
+PROBE
+  if swiftc -sdk "${sdk}" -target "${ARCH}-apple-macos14.0" \
+       -parse-as-library -typecheck "${probe}/probe.swift" > /dev/null 2>&1; then
+    rc=0
+  fi
+  rm -rf "${probe}"
+  return ${rc}
+}
+
+echo "→ Selecting SDK…"
+DEFAULT_SDK="$(xcrun --show-sdk-path)"
+if sdk_can_expand_state "${DEFAULT_SDK}"; then
+  echo "  using default SDK: ${DEFAULT_SDK}"
+else
+  echo "  default SDK requires the SwiftUIMacros plugin (full Xcode only)"
+  echo "  searching for an SDK that does not…"
+  FALLBACK_SDK=""
+  while IFS= read -r candidate; do
+    # Skip version-alias symlinks (MacOSX.sdk, MacOSX27.sdk) so each real SDK
+    # is probed once.
+    [ -L "${candidate}" ] && continue
+    if sdk_can_expand_state "${candidate}"; then
+      FALLBACK_SDK="${candidate}"
+      break
+    fi
+  done < <(ls -d "$(dirname "${DEFAULT_SDK}")"/MacOSX*.sdk 2>/dev/null | sort -Vr)
+
+  if [ -z "${FALLBACK_SDK}" ]; then
+    echo "ERROR: no installed SDK can build this project." >&2
+    echo "  Install full Xcode and run: sudo xcode-select -s /Applications/Xcode.app" >&2
+    exit 1
+  fi
+  export SDKROOT="${FALLBACK_SDK}"
+  echo "  using fallback SDK: ${SDKROOT}"
+fi
+
 echo "→ Building release binary…"
 swift build -c release
 
