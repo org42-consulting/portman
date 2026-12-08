@@ -3,7 +3,7 @@ set -e
 
 APP_NAME="Portman"
 BUNDLE_ID="net.org42.portman"
-VERSION="1.1"
+VERSION="1.2"
 BUILD_DIR=".build/release"
 APP_BUNDLE="dist/${APP_NAME}.app"
 CONTENTS="${APP_BUNDLE}/Contents"

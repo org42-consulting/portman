@@ -37,6 +37,11 @@ final class NetworkScanner: ObservableObject {
         // (`Task.detached` is unstructured), so overlapping refreshes only
         // multiply subprocesses — and a kill used to trigger three in 700 ms.
         // Coalesce instead: the in-flight scan is about to publish anyway.
+        //
+        // Trade-off: a refresh requested while a scan started *before* the
+        // user's change is in flight is folded into that scan and may publish
+        // data up to one scan old. Acceptable at the 5 s cadence; a manual
+        // click during that window sees at most one stale cycle.
         guard refreshTask == nil else { return }
         refreshTask = Task { [weak self] in
             await self?.scan()

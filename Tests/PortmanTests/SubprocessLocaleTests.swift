@@ -27,14 +27,14 @@ final class SubprocessLocaleTests: XCTestCase {
 
     /// The end-to-end path the detail sheet uses: memory is an integer and so
     /// was never locale-sensitive, but it must keep working.
-    func testDetailReportsNonZeroMemoryForOurOwnProcess() async {
+    func testDetailReportsNonZeroMemoryForOurOwnProcess() async throws {
         let port = PortInfo(
             port: 1, protocol_: "TCP", localAddress: "127.0.0.1",
             remoteAddress: nil, state: "LISTEN", pid: Int(getpid()),
             processName: "xctest", user: NSUserName()
         )
 
-        let detail = await ProcessManager.detail(for: port)
+        let detail = try await ProcessManager.detail(for: port)
 
         XCTAssertGreaterThan(detail.memoryMB, 0, "RSS should be non-zero for a live process")
         XCTAssertFalse(detail.path.isEmpty)

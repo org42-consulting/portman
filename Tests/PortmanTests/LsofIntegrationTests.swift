@@ -12,7 +12,9 @@ final class LsofIntegrationTests: XCTestCase {
         process.arguments = ["-i", "-n", "-P", "-F", "pPcLnT"]
         let pipe = Pipe()
         process.standardOutput = pipe
-        process.standardError = Pipe()
+        // nullDevice, not a Pipe: nobody drains stderr here either, and a full
+        // pipe buffer would block the child.
+        process.standardError = FileHandle.nullDevice
         try process.run()
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()

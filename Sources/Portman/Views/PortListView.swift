@@ -4,11 +4,14 @@ import ServiceManagement
 
 struct PortListView: View {
     @EnvironmentObject private var scanner: NetworkScanner
-    @State private var selectedPort: PortInfo? = nil
+    /// Injected by AppDelegate so it can dismiss the detail sheet when the
+    /// panel closes (see `closePanel`); the view renders the sheet from it.
+    /// `@ObservedObject`, not a plain `let`: writes to `selectedPort`/`showHelp`
+    /// must invalidate the body, or the sheet would never present.
+    @ObservedObject var sheetState: PanelSheetState
     @State private var sortMode: SortMode = .port
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
     @State private var launchAtLoginError: String? = nil
-    @State private var showHelp = false
     @Environment(\.colorScheme) private var scheme
 
     enum SortMode: String, CaseIterable {
@@ -48,8 +51,11 @@ struct PortListView: View {
                 footerBar
             }
         }
-        .frame(width: 420, height: 520)
-        .sheet(item: $selectedPort) { p in
+        .frame(width: AppDelegate.panelWidth, height: AppDelegate.panelHeight)
+        .sheet(item: Binding(
+            get: { sheetState.selectedPort },
+            set: { sheetState.selectedPort = $0 }
+        )) { p in
             // Injected explicitly rather than relying on sheet environment
             // inheritance — @EnvironmentObject traps at runtime if it is absent.
             ProcessDetailView(port: p)
@@ -57,7 +63,7 @@ struct PortListView: View {
         }
         // Pause auto-refresh while the detail sheet is open so the
         // selected port isn't yanked out from under the user.
-        .onChange(of: selectedPort) { old, new in
+        .onChange(of: sheetState.selectedPort) { old, new in
             if old == nil, new != nil { scanner.pushPause() }
             if old != nil, new == nil { scanner.popPause() }
         }
@@ -137,7 +143,7 @@ struct PortListView: View {
 
             // Help
             Button {
-                showHelp = true
+                sheetState.showHelp = true
             } label: {
                 Image(systemName: "questionmark.circle")
                     .font(.system(size: 13))
@@ -163,11 +169,14 @@ struct PortListView: View {
         // Attached to the header rather than the root view: two `.sheet`
         // modifiers on the same view conflict, and the root already carries the
         // Process Details sheet.
-        .sheet(isPresented: $showHelp) {
+        .sheet(isPresented: Binding(
+            get: { sheetState.showHelp },
+            set: { sheetState.showHelp = $0 }
+        )) {
             HelpView()
         }
         // Same courtesy as the detail sheet — don't rescan behind an open sheet.
-        .onChange(of: showHelp) { _, shown in
+        .onChange(of: sheetState.showHelp) { _, shown in
             if shown { scanner.pushPause() } else { scanner.popPause() }
         }
         .alert("Launch at Login", isPresented: Binding(
@@ -250,7 +259,7 @@ struct PortListView: View {
                             PortRowView(
                                 port: port,
                                 onKill: { scanner.refreshAfterKill() },
-                                onShowDetail: { selectedPort = port }
+                                onShowDetail: { sheetState.selectedPort = port }
                             )
                         }
                     }

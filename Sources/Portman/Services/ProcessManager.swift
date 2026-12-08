@@ -57,14 +57,23 @@ enum ProcessManager {
         }
     }
 
-    static func detail(for portInfo: PortInfo) async -> ProcessDetail {
+    /// Loads process detail for the sheet, honouring cancellation: the four
+    /// lookups run concurrently off the main actor, and if the caller's Task
+    /// is cancelled (sheet dismissed via Back/Escape) the awaits throw
+    /// `CancellationError` instead of rendering into a dead view. The detached
+    /// subprocesses themselves are unstructured and run to completion — their
+    /// results are simply discarded.
+    static func detail(for portInfo: PortInfo) async throws -> ProcessDetail {
+        try Task.checkCancellation()
         let pid = portInfo.pid
-        // Independent lookups — run them concurrently off the main actor.
         async let path = Task.detached(priority: .userInitiated) { executablePath(pid: pid) ?? "—" }.value
         async let stats = Task.detached(priority: .userInitiated) { psStats(pid: pid) }.value
         async let args = Task.detached(priority: .userInitiated) { processArgs(pid: pid) }.value
         async let allPorts = Task.detached(priority: .userInitiated) { portsForPid(pid) }.value
-        return await ProcessDetail(
+        // `async let` awaits do not throw cancellation of the enclosing task;
+        // collect first, then check, so a cancel landing mid-flight discards
+        // the result instead of rendering it into a dismissed sheet.
+        let detail = await ProcessDetail(
             pid: pid,
             name: portInfo.processName,
             path: path,
@@ -74,6 +83,8 @@ enum ProcessManager {
             ports: allPorts,
             args: args
         )
+        try Task.checkCancellation()
+        return detail
     }
 
     static func revealInFinder(_ path: String) {
@@ -91,6 +102,8 @@ enum ProcessManager {
     }
 
     private static func psStats(pid: Int) -> (cpu: Double, mem: Double) {
+        // `ps %cpu` is a decaying average over up to a minute of previous real
+        // time — not a lifetime average, and not an instantaneous sample.
         // Note: each column needs its own `=` to suppress the header row.
         let out = run("/bin/ps", args: ["-p", "\(pid)", "-o", "%cpu=,rss="])
             .trimmingCharacters(in: .whitespacesAndNewlines)

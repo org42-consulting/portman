@@ -22,6 +22,17 @@ final class FloatingPanel: NSPanel {
     override func cancelOperation(_ sender: Any?) { onCancel?() }
 }
 
+// MARK: - Panel sheet state
+
+/// State the panel's hosted view exposes so `AppDelegate` can reset it when
+/// the panel closes. Both are class boxes because a struct view's `@State`
+/// is invisible to the delegate; a sheet or dialog open at close time would
+/// otherwise reappear on reopen, with auto-refresh latched paused behind it.
+final class PanelSheetState: ObservableObject {
+    @Published var selectedPort: PortInfo?
+    @Published var showHelp = false
+}
+
 // MARK: - AppDelegate
 
 @MainActor
@@ -32,8 +43,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var eventMonitor: Any?
     private var cancellables = Set<AnyCancellable>()
 
+    /// The panel's detail-sheet selection, so `closePanel` can dismiss a sheet
+    /// that would otherwise reappear on reopen.
+    private var sheetState = PanelSheetState()
+
     private static let activeRefreshInterval: TimeInterval = 5   // panel open
     private static let idleRefreshInterval: TimeInterval = 30    // panel closed
+
+    /// Single source of truth for panel dimensions — the window frame, its
+    /// hosting view, and the SwiftUI content frame must all agree.
+    static let panelWidth: CGFloat = 420
+    static let panelHeight: CGFloat = 520
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -68,13 +88,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func setupPanel() {
         let hosting = NSHostingView(
-            rootView: PortListView()
+            rootView: PortListView(sheetState: sheetState)
                 .environmentObject(scanner)
         )
-        hosting.frame = NSRect(x: 0, y: 0, width: 420, height: 520)
+        hosting.frame = NSRect(x: 0, y: 0, width: Self.panelWidth, height: Self.panelHeight)
 
         let floating = FloatingPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 420, height: 520),
+            contentRect: NSRect(x: 0, y: 0, width: Self.panelWidth, height: Self.panelHeight),
             styleMask: [.nonactivatingPanel, .fullSizeContentView, .borderless],
             backing: .buffered,
             defer: false
@@ -127,7 +147,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel.makeKeyAndOrderFront(nil)
         scanner.startAutoRefresh(interval: Self.activeRefreshInterval)
 
-        // Close on click outside
+        // Close on click outside. Global monitor only — events inside the
+        // panel don't reach it, which is exactly why clicks on rows and
+        // buttons never close the panel.
         eventMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
             self?.closePanel()
         }
@@ -135,6 +157,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func closePanel() {
         panel.orderOut(nil)
+        // A sheet or dialog left open when the panel closes would still be
+        // showing on reopen, with auto-refresh latched paused behind it.
+        // Clearing the boxes dismisses them, and each view's onChange runs
+        // popPause as its sheet goes away.
+        sheetState.selectedPort = nil
+        sheetState.showHelp = false
         // Cadence change only — no need to scan on the way out.
         scanner.startAutoRefresh(interval: Self.idleRefreshInterval, refreshNow: false)
         if let monitor = eventMonitor {

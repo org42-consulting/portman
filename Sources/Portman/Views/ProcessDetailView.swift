@@ -9,6 +9,11 @@ struct ProcessDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
 
+    /// The four detached lookups behind `loadDetail`. Held so dismissing the
+    /// sheet early can cancel them instead of letting them run to completion
+    /// for a result nobody will read.
+    @State private var detailTask: Task<Void, Never>?
+
     private func performKill(force: Bool) {
         switch ProcessManager.kill(port.pid, force: force) {
         case .success, .failure(.noSuchProcess):
@@ -46,7 +51,11 @@ struct ProcessDetailView: View {
             }
         }
         .frame(width: 420, height: 500)
-        .task { await loadDetail() }
+        .task { startDetailLoad() }
+        // Dismissing before the lookups finish (Back/Escape) cancels them;
+        // without this the four subprocess/sysctl calls run to completion
+        // for a result nobody reads.
+        .onDisappear { detailTask?.cancel() }
     }
 
     // MARK: Top bar
@@ -145,7 +154,8 @@ struct ProcessDetailView: View {
 
     private func statsSection(_ d: ProcessDetail) -> some View {
         HStack(spacing: 12) {
-            // `ps %cpu` is a lifetime average, not an instantaneous sample.
+            // `ps %cpu` is a decaying average over the last minute, not an
+            // instantaneous sample.
             StatTile(label: "CPU avg", value: String(format: "%.1f%%", d.cpuPercent), icon: "cpu", color: .orange)
             StatTile(label: "Memory", value: String(format: "%.1f MB", d.memoryMB), icon: "memorychip", color: .blue)
             StatTile(label: "User", value: d.user.isEmpty ? "—" : d.user, icon: "person", color: .green)
@@ -212,7 +222,17 @@ struct ProcessDetailView: View {
     }
 
     private func loadDetail() async {
-        detail = await ProcessManager.detail(for: port)
+        do {
+            detail = try await ProcessManager.detail(for: port)
+        } catch {
+            // CancellationError: the sheet was dismissed before the lookups
+            // finished — nothing to show. Any other throw is unexpected.
+        }
+    }
+
+    private func startDetailLoad() {
+        detailTask?.cancel()
+        detailTask = Task { await loadDetail() }
     }
 }
 

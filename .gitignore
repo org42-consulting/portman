@@ -26,6 +26,9 @@ DerivedData/
 # ── Claude Code ──────────────────────────────────────────────────────────────
 .claude/
 
+# ── Session memory (self-ignoring via its own .gitignore, listed for clarity) ─
+.remember/
+
 # ── Editors ──────────────────────────────────────────────────────────────────
 .vscode/
 .idea/

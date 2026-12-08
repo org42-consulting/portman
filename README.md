@@ -49,7 +49,7 @@ Portman lives in your menu bar and gives you a live view of every network port c
 
 ### Process Detail View
 - Click the info button on any row to open a detail sheet with:
-  - **CPU** (lifetime average, as reported by `ps`) and **memory** (RSS in MB)
+  - **CPU** (decaying average over roughly the last minute, as reported by `ps`) and **memory** (RSS in MB)
   - **User** account running the process
   - **Executable path** with a Reveal in Finder button
   - **All ports** held by the same PID, shown as badges
@@ -102,7 +102,7 @@ Amber across the whole teardown group was rejected deliberately: badge text is w
 
 ### From DMG (recommended)
 
-1. Download `Portman-1.1.dmg` from the [Releases](../../releases) page
+1. Download `Portman-1.2.dmg` from the [Releases](../../releases) page
 2. Open the DMG
 3. Drag **Portman.app** into the **Applications** folder
 4. Launch Portman from Applications or Spotlight
@@ -185,6 +185,14 @@ Process details (CPU, memory, executable path, full argument list) are fetched o
 ---
 
 ## Changelog
+
+### v1.2
+
+- **Closing the panel no longer leaves a sheet behind.** A detail sheet or Help view open when the panel closed would reappear on reopen, with auto-refresh latched paused behind it. Both are now reset when the panel closes.
+- **Dismissing Process Details early cancels its lookups** instead of running four subprocess/sysctl calls to completion for a result nobody reads.
+- **CPU reading is described accurately** — `ps`'s `%cpu` is a decaying average over roughly the last minute, not a lifetime average.
+- **Panel dimensions are defined once**, so resizing the panel is a one-line change.
+- Added a `LICENSE` file (MIT), two new parser tests (newline in command names, IPv6 zone ids), and documentation of the refresh-coalescing trade-off. 47 tests, up from 45.
 
 ### v1.1
 

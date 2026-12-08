@@ -158,6 +158,56 @@ final class LsofParsingTests: XCTestCase {
         XCTAssertNil(ports.first?.state)
     }
 
+    /// A command name containing a newline is split across two lines. The
+    /// stray line starts with neither a known key nor a valid address; it
+    /// must not corrupt the surrounding rows.
+    func testCommandNameContainingANewlineDoesNotBreakNeighbouringRows() {
+        let raw = """
+        p700
+        cweird\nname
+        Lorg42
+        f3
+        PTCP
+        n*:8080
+        TST=LISTEN
+        p701
+        cnormal
+        Lorg42
+        f3
+        PUDP
+        n*:9090
+        """
+
+        let ports = NetworkScanner.parseLsofOutput(raw)
+
+        let normal = ports.first { $0.port == 9090 }
+        XCTAssertEqual(normal?.processName, "normal")
+        // The 8080 row's address still parses; only its process name is split.
+        let odd = ports.first { $0.port == 8080 }
+        XCTAssertEqual(odd?.state, "LISTEN")
+    }
+
+    /// An IPv6 address with a zone id (link-local `fe80::1%en0`) keeps the
+    /// zone inside the host string; the port must still parse.
+    func testIPv6AddressWithZoneIdParsesPort() {
+        let raw = """
+        p800
+        cmixed
+        Lorg42
+        f3
+        PTCP
+        n[fe80::1%en0]:8080
+        TST=LISTEN
+        """
+
+        let ports = NetworkScanner.parseLsofOutput(raw)
+
+        XCTAssertEqual(ports.count, 1)
+        XCTAssertEqual(ports.first?.port, 8080)
+        // The zone id rides along in the host string; display/filter only.
+        XCTAssertEqual(ports.first?.localAddress, "[fe80::1%en0]")
+    }
+
     /// Wildcard UDP rows (`*:*`) have no numeric port and should be skipped.
     func testWildcardAddressIsSkipped() {
         let raw = """

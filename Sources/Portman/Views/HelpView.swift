@@ -313,7 +313,7 @@ struct HelpView: View {
     private var detailsSection: some View {
         HelpSection(title: "In Process Details", icon: "info.circle") {
             VStack(alignment: .leading, spacing: 9) {
-                LegendRow(explanation: "The share of one CPU the process has used across its whole lifetime — an average, not what it is doing this second.", leadingWidth: 74) {
+                LegendRow(explanation: "The share of one CPU the process has used over roughly the last minute — a decaying average, not what it is doing this second.", leadingWidth: 74) {
                     fieldLabel("CPU avg")
                 }
                 LegendRow(explanation: "Physical memory the process currently occupies.", leadingWidth: 74) {
